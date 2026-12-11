@@ -61,12 +61,14 @@ void Parser::consume(const string &lexeme)
         error("Expected '" + lexeme + "'");
 }
 
-void Parser::consumeType(TokenType type, const string &message)
+Token Parser::consumeType(TokenType type, const string &message)
 {
     if (!checkType(type))
         error(message);
 
+    Token tok = current();
     advance();
+    return tok;
 }
 
 void Parser::record(const string &name, size_t start)
@@ -96,10 +98,16 @@ bool Parser::parse()
     pos = 0;
     rules.clear();
     errors.clear();
+    programAST = make_unique<ProgramNode>();
 
     parseProgram();
 
     return errors.empty();
+}
+
+ProgramNode *Parser::getAST() const
+{
+    return programAST.get();
 }
 
 void Parser::parseProgram()
@@ -112,7 +120,9 @@ void Parser::parseProgram()
 
         try
         {
-            parseStatement();
+            auto stmt = parseStatement();
+            if (stmt)
+                programAST->statements.push_back(move(stmt));
         }
         catch (const exception &e)
         {
@@ -127,135 +137,188 @@ void Parser::parseProgram()
     record("program", start);
 }
 
-void Parser::parseStatement()
+unique_ptr<StmtNode> Parser::parseStatement()
 {
     size_t start = pos;
+    int line = current().line;
+    int col = current().column;
     string rule;
+    unique_ptr<StmtNode> stmt;
 
     if (match("let"))
     {
-        parseLetStatement();
+        stmt = parseLetStatement(line, col);
         rule = "let_stmt";
     }
     else if (match("if"))
     {
-        parseIfStatement();
+        stmt = parseIfStatement(line, col);
         rule = "if_stmt";
     }
     else if (match("while"))
     {
-        parseWhileStatement();
+        stmt = parseWhileStatement(line, col);
         rule = "while_stmt";
     }
     else if (match("print"))
     {
-        parsePrintStatement();
+        stmt = parsePrintStatement(line, col);
         rule = "print_stmt";
     }
     else if (match("read"))
     {
-        parseReadStatement();
+        stmt = parseReadStatement(line, col);
         rule = "read_stmt";
     }
     else if (match("func"))
     {
-        parseFuncStatement();
+        stmt = parseFuncStatement(line, col);
         rule = "func_stmt";
     }
     else if (match("return"))
     {
-        parseReturnStatement();
+        stmt = parseReturnStatement(line, col);
         rule = "return_stmt";
     }
     else if (match("{"))
     {
-        parseBlockStatement(start);
-        return;
+        return parseBlockStatement(start, line, col);
     }
     else if (checkType(TokenType::Identifier) &&
              peek().lexeme == "=")
     {
-        parseAssignStatement();
+        stmt = parseAssignStatement();
         rule = "assign_stmt";
     }
     else
     {
-        parseExprStatement();
+        stmt = parseExprStatement();
         rule = "expr_stmt";
     }
 
     record(rule, start);
+    return stmt;
 }
 
-void Parser::parseLetStatement()
+unique_ptr<StmtNode> Parser::parseLetStatement(int line, int col)
 {
-    if (match("int") || match("float"))
+    auto node = make_unique<LetStmt>();
+    node->line = line;
+    node->column = col;
+
+    if (match("int"))
     {
-        // Optional type
+        node->declaredType = DataType::Int;
+    }
+    else if (match("float"))
+    {
+        node->declaredType = DataType::Float;
     }
 
-    consumeType(TokenType::Identifier, "Expected variable name");
+    Token idTok = consumeType(TokenType::Identifier, "Expected variable name");
+    node->name = idTok.lexeme;
+    node->nameLine = idTok.line;
+    node->nameColumn = idTok.column;
 
     if (match("="))
-        parseExpression();
+        node->initializer = parseExpression();
 
     consume(";");
+    return node;
 }
 
-void Parser::parseAssignStatement()
+unique_ptr<StmtNode> Parser::parseAssignStatement()
 {
-    consumeType(TokenType::Identifier, "Expected variable name");
+    auto node = make_unique<AssignStmt>();
+    Token idTok = consumeType(TokenType::Identifier, "Expected variable name");
+    node->line = idTok.line;
+    node->column = idTok.column;
+    node->name = idTok.lexeme;
+    node->nameLine = idTok.line;
+    node->nameColumn = idTok.column;
+
     consume("=");
-    parseExpression();
+    node->value = parseExpression();
     consume(";");
+    return node;
 }
 
-void Parser::parseIfStatement()
+unique_ptr<StmtNode> Parser::parseIfStatement(int line, int col)
 {
+    auto node = make_unique<IfStmt>();
+    node->line = line;
+    node->column = col;
+
     consume("(");
-    parseExpression();
+    node->condition = parseExpression();
     consume(")");
 
-    parseStatement();
+    node->thenBranch = parseStatement();
 
     if (match("else"))
-        parseStatement();
+        node->elseBranch = parseStatement();
+
+    return node;
 }
 
-void Parser::parseWhileStatement()
+unique_ptr<StmtNode> Parser::parseWhileStatement(int line, int col)
 {
+    auto node = make_unique<WhileStmt>();
+    node->line = line;
+    node->column = col;
+
     consume("(");
-    parseExpression();
+    node->condition = parseExpression();
     consume(")");
 
-    parseStatement();
+    node->body = parseStatement();
+    return node;
 }
 
-void Parser::parsePrintStatement()
+unique_ptr<StmtNode> Parser::parsePrintStatement(int line, int col)
 {
+    auto node = make_unique<PrintStmt>();
+    node->line = line;
+    node->column = col;
+
     consume("(");
-    parseExpression();
+    node->expression = parseExpression();
     consume(")");
     consume(";");
+    return node;
 }
 
-void Parser::parseReadStatement()
+unique_ptr<StmtNode> Parser::parseReadStatement(int line, int col)
 {
+    auto node = make_unique<ReadStmt>();
+    node->line = line;
+    node->column = col;
+
     consume("(");
-    consumeType(TokenType::Identifier, "Expected variable name");
+    Token idTok = consumeType(TokenType::Identifier, "Expected variable name");
+    node->varName = idTok.lexeme;
+    node->varLine = idTok.line;
+    node->varColumn = idTok.column;
     consume(")");
     consume(";");
+    return node;
 }
 
-void Parser::parseBlockStatement(size_t start)
+unique_ptr<BlockStmt> Parser::parseBlockStatement(size_t start, int line, int col)
 {
+    auto block = make_unique<BlockStmt>();
+    block->line = line;
+    block->column = col;
+
     while (!check("}") && !isAtEnd())
     {
         size_t oldPos = pos;
 
         try
         {
-            parseStatement();
+            auto stmt = parseStatement();
+            if (stmt)
+                block->statements.push_back(move(stmt));
         }
         catch (const exception &e)
         {
@@ -269,173 +332,252 @@ void Parser::parseBlockStatement(size_t start)
 
     consume("}");
     record("block_stmt", start);
+    return block;
 }
 
-void Parser::parseFuncStatement()
+unique_ptr<StmtNode> Parser::parseFuncStatement(int line, int col)
 {
-    consumeType(TokenType::Identifier, "Expected function name");
+    auto node = make_unique<FuncStmt>();
+    node->line = line;
+    node->column = col;
+
+    Token nameTok = consumeType(TokenType::Identifier, "Expected function name");
+    node->name = nameTok.lexeme;
+    node->nameLine = nameTok.line;
+    node->nameColumn = nameTok.column;
+
     consume("(");
 
     if (!check(")"))
     {
-        consumeType(TokenType::Identifier, "Expected parameter");
+        Token p = consumeType(TokenType::Identifier, "Expected parameter");
+        node->params.push_back({p.lexeme, p.line, p.column, nullptr});
 
         while (match(","))
-            consumeType(TokenType::Identifier, "Expected parameter");
+        {
+            Token nextP = consumeType(TokenType::Identifier, "Expected parameter");
+            node->params.push_back({nextP.lexeme, nextP.line, nextP.column, nullptr});
+        }
     }
 
     consume(")");
 
     size_t blockStart = pos;
+    int blockLine = current().line;
+    int blockCol = current().column;
     consume("{");
-    parseBlockStatement(blockStart);
+    node->body = parseBlockStatement(blockStart, blockLine, blockCol);
+    return node;
 }
 
-void Parser::parseReturnStatement()
+unique_ptr<StmtNode> Parser::parseReturnStatement(int line, int col)
 {
+    auto node = make_unique<ReturnStmt>();
+    node->line = line;
+    node->column = col;
+
     if (!check(";"))
-        parseExpression();
+        node->expression = parseExpression();
 
     consume(";");
+    return node;
 }
 
-void Parser::parseExprStatement()
+unique_ptr<StmtNode> Parser::parseExprStatement()
 {
-    parseExpression();
+    auto node = make_unique<ExprStmt>();
+    node->line = current().line;
+    node->column = current().column;
+    node->expression = parseExpression();
     consume(";");
+    return node;
 }
 
 // Expression rules
 
-void Parser::parseExpression()
+unique_ptr<ExprNode> Parser::parseExpression()
 {
     size_t start = pos;
-
-    parseOrExpression();
-
+    auto expr = parseOrExpression();
     record("expression", start);
+    return expr;
 }
 
-void Parser::parseOrExpression()
+unique_ptr<ExprNode> Parser::parseOrExpression()
 {
     size_t start = pos;
+    auto left = parseAndExpression();
 
-    parseAndExpression();
-
-    while (match("||"))
-        parseAndExpression();
+    while (check("||"))
+    {
+        Token opTok = current();
+        advance();
+        auto right = parseAndExpression();
+        left = make_unique<BinaryExpr>(opTok.lexeme, move(left), move(right), opTok.line, opTok.column);
+    }
 
     record("or_expr", start);
+    return left;
 }
 
-void Parser::parseAndExpression()
+unique_ptr<ExprNode> Parser::parseAndExpression()
 {
     size_t start = pos;
+    auto left = parseEqualityExpression();
 
-    parseEqualityExpression();
-
-    while (match("&&"))
-        parseEqualityExpression();
+    while (check("&&"))
+    {
+        Token opTok = current();
+        advance();
+        auto right = parseEqualityExpression();
+        left = make_unique<BinaryExpr>(opTok.lexeme, move(left), move(right), opTok.line, opTok.column);
+    }
 
     record("and_expr", start);
+    return left;
 }
 
-void Parser::parseEqualityExpression()
+unique_ptr<ExprNode> Parser::parseEqualityExpression()
 {
     size_t start = pos;
+    auto left = parseRelationalExpression();
 
-    parseRelationalExpression();
-
-    while (match("==") || match("!="))
-        parseRelationalExpression();
+    while (check("==") || check("!="))
+    {
+        Token opTok = current();
+        advance();
+        auto right = parseRelationalExpression();
+        left = make_unique<BinaryExpr>(opTok.lexeme, move(left), move(right), opTok.line, opTok.column);
+    }
 
     record("equality_expr", start);
+    return left;
 }
 
-void Parser::parseRelationalExpression()
+unique_ptr<ExprNode> Parser::parseRelationalExpression()
 {
     size_t start = pos;
+    auto left = parseAddExpression();
 
-    parseAddExpression();
-
-    while (match("<") || match(">") ||
-           match("<=") || match(">="))
-        parseAddExpression();
+    while (check("<") || check(">") || check("<=") || check(">="))
+    {
+        Token opTok = current();
+        advance();
+        auto right = parseAddExpression();
+        left = make_unique<BinaryExpr>(opTok.lexeme, move(left), move(right), opTok.line, opTok.column);
+    }
 
     record("relational_expr", start);
+    return left;
 }
 
-void Parser::parseAddExpression()
+unique_ptr<ExprNode> Parser::parseAddExpression()
 {
     size_t start = pos;
+    auto left = parseMulExpression();
 
-    parseMulExpression();
-
-    while (match("+") || match("-"))
-        parseMulExpression();
+    while (check("+") || check("-"))
+    {
+        Token opTok = current();
+        advance();
+        auto right = parseMulExpression();
+        left = make_unique<BinaryExpr>(opTok.lexeme, move(left), move(right), opTok.line, opTok.column);
+    }
 
     record("add_expr", start);
+    return left;
 }
 
-void Parser::parseMulExpression()
+unique_ptr<ExprNode> Parser::parseMulExpression()
 {
     size_t start = pos;
+    auto left = parseUnaryExpression();
 
-    parseUnaryExpression();
-
-    while (match("*") || match("/") || match("%"))
-        parseUnaryExpression();
+    while (check("*") || check("/") || check("%"))
+    {
+        Token opTok = current();
+        advance();
+        auto right = parseUnaryExpression();
+        left = make_unique<BinaryExpr>(opTok.lexeme, move(left), move(right), opTok.line, opTok.column);
+    }
 
     record("mul_expr", start);
+    return left;
 }
 
-void Parser::parseUnaryExpression()
+unique_ptr<ExprNode> Parser::parseUnaryExpression()
 {
     size_t start = pos;
+    unique_ptr<ExprNode> expr;
 
-    if (match("-") || match("!"))
-        parseUnaryExpression();
+    if (check("-") || check("!"))
+    {
+        Token opTok = current();
+        advance();
+        auto operand = parseUnaryExpression();
+        expr = make_unique<UnaryExpr>(opTok.lexeme, move(operand), opTok.line, opTok.column);
+    }
     else
-        parsePostfixExpression();
+    {
+        expr = parsePostfixExpression();
+    }
 
     record("unary_expr", start);
+    return expr;
 }
 
-void Parser::parsePostfixExpression()
+unique_ptr<ExprNode> Parser::parsePostfixExpression()
 {
     size_t start = pos;
+    auto expr = parsePrimaryExpression();
 
-    parsePrimaryExpression();
-
-    while (match("("))
+    while (check("("))
     {
+        advance();
+        vector<unique_ptr<ExprNode>> args;
+
         if (!check(")"))
         {
-            parseExpression();
+            args.push_back(parseExpression());
 
             while (match(","))
-                parseExpression();
+                args.push_back(parseExpression());
         }
 
         consume(")");
+        expr = make_unique<CallExpr>(move(expr), move(args), expr->line, expr->column);
     }
 
     record("postfix_expr", start);
+    return expr;
 }
 
-void Parser::parsePrimaryExpression()
+unique_ptr<ExprNode> Parser::parsePrimaryExpression()
 {
     size_t start = pos;
+    unique_ptr<ExprNode> expr;
 
-    if (checkType(TokenType::IntegerLiteral) ||
-        checkType(TokenType::FloatLiteral) ||
-        checkType(TokenType::Identifier))
+    if (checkType(TokenType::IntegerLiteral))
     {
+        Token tok = current();
         advance();
+        expr = make_unique<IntLiteralExpr>(stoi(tok.lexeme), tok.line, tok.column);
+    }
+    else if (checkType(TokenType::FloatLiteral))
+    {
+        Token tok = current();
+        advance();
+        expr = make_unique<FloatLiteralExpr>(stof(tok.lexeme), tok.lexeme, tok.line, tok.column);
+    }
+    else if (checkType(TokenType::Identifier))
+    {
+        Token tok = current();
+        advance();
+        expr = make_unique<IdentifierExpr>(tok.lexeme, tok.line, tok.column);
     }
     else if (match("("))
     {
-        parseExpression();
+        expr = parseExpression();
         consume(")");
     }
     else
@@ -444,6 +586,7 @@ void Parser::parsePrimaryExpression()
     }
 
     record("primary_expr", start);
+    return expr;
 }
 
 // Output
